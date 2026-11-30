@@ -26,7 +26,7 @@
 ![Dashboard](./screenshots/dashboard.jpg)
 
 ### 📊 Appointments
-![Dashboard](./screenshots/appoinments.jpg)
+![Dashboard](./screenshots/appointments.jpg)
 
 ---
 
