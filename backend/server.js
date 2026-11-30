@@ -11,7 +11,11 @@ const startServer = async () => {
   try {
     await connectDB();
 
-    app.listen(PORT, () => {
+     if (process.env.NODE_ENV === "production") {
+      app.set("trust proxy", 1);
+    }
+
+    app.listen(PORT,"0.0.0.0", () => {
       console.log(`Server running on port ${PORT}`);
     });
   } catch (error) {

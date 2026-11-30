@@ -1,5 +1,5 @@
 import { Link, NavLink, useNavigate } from "react-router";
-import { Menu, Search, UserRound } from "lucide-react";
+import { Menu, Search } from "lucide-react";
 
 import { useAuth } from "../../context/AuthContext";
 import { LayoutDashboard, LogOut } from "lucide-react";

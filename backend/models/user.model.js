@@ -33,6 +33,10 @@ const userSchema = new mongoose.Schema(
       type: Date,
       select: false,
     },
+    bookingVersion: {
+  type: Number,
+  default: 0,
+},
   },
   {
     timestamps: true,

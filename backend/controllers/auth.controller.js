@@ -15,14 +15,23 @@ const generateToken = (userId) => {
 };
 
 // Set authentication cookie
+
+const COOKIE_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
+
+const getCookieOptions = () => ({
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
+  path: "/",
+});
+
 const setTokenCookie = (res, token) => {
   res.cookie("token", token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-    maxAge: 7 * 24 * 60 * 60 * 1000,
+    ...getCookieOptions(),
+    maxAge: COOKIE_MAX_AGE,
   });
 };
+
 
 // REGISTER
 export const register = async (req, res) => {
@@ -150,11 +159,7 @@ export const login = async (req, res) => {
 
 // LOGOUT
 export const logout = (req, res) => {
-  res.clearCookie("token", {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
-  });
+  res.clearCookie("token", getCookieOptions());
 
   return res.status(200).json({
     success: true,

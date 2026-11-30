@@ -12,7 +12,6 @@ import {
   UserRound,
 } from "lucide-react";
 
-import { RiCalendar2Line } from "@remixicon/react";
 
 import ImageGallery from "../components/property/ImageGallery";
 import { getPropertyById } from "../services/property.service";

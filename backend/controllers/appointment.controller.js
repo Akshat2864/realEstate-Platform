@@ -2,19 +2,16 @@
 import mongoose from "mongoose";
 import Appointment from "../models/appointment.model.js";
 import Property from "../models/property.model.js";
+import User from "../models/user.model.js";
+
 
 export const createAppointment = async (req, res) => {
+  const session = await mongoose.startSession();
+
   try {
     const { propertyId, startAt, message } = req.body;
 
-    if (!propertyId || !startAt) {
-      return res.status(400).json({
-        success: false,
-        message: "Property and appointment time are required",
-      });
-    }
-
-    if (!mongoose.isValidObjectId(propertyId)) {
+    if (!mongoose.Types.ObjectId.isValid(propertyId)) {
       return res.status(400).json({
         success: false,
         message: "Invalid property ID",
@@ -30,7 +27,6 @@ export const createAppointment = async (req, res) => {
       });
     }
 
-    // Prevent users from booking their own property
     if (property.owner.toString() === req.user.id.toString()) {
       return res.status(400).json({
         success: false,
@@ -40,10 +36,17 @@ export const createAppointment = async (req, res) => {
 
     const requestedStart = new Date(startAt);
 
-    if (Number.isNaN(requestedStart.getTime())) {
+    if (!startAt || Number.isNaN(requestedStart.getTime())) {
       return res.status(400).json({
         success: false,
         message: "Invalid appointment date",
+      });
+    }
+
+    if (requestedStart <= new Date()) {
+      return res.status(400).json({
+        success: false,
+        message: "Appointment must be in the future",
       });
     }
 
@@ -51,52 +54,73 @@ export const createAppointment = async (req, res) => {
       requestedStart.getTime() + 2 * 60 * 60 * 1000
     );
 
-    if (requestedStart <= new Date()) {
-      return res.status(400).json({
-        success: false,
-        message: "Appointment must be scheduled in the future",
-      });
-    }
+    let appointment;
 
-    // Check overlapping confirmed appointments for this owner
-    const overlappingAppointment = await Appointment.findOne({
-      owner: property.owner,
-      status: "confirmed",
-      startAt: { $lt: requestedEnd },
-      endAt: { $gt: requestedStart },
-    });
+    await session.withTransaction(async () => {
+      // Serialize booking attempts for this property owner.
+      await User.updateOne(
+        { _id: property.owner },
+        { $inc: { bookingVersion: 1 } },
+        { session }
+      );
 
-    if (overlappingAppointment) {
-      return res.status(409).json({
-        success: false,
-        message: "This time slot is already booked",
-      });
-    }
+      // Check for overlapping confirmed appointments.
+      const existingAppointment = await Appointment.findOne({
+        owner: property.owner,
+        status: "confirmed",
+        startAt: { $lt: requestedEnd },
+        endAt: { $gt: requestedStart },
+      }).session(session);
 
-    const appointment = await Appointment.create({
-      property: property._id,
-      user: req.user.id,
-      owner: property.owner,
-      startAt: requestedStart,
-      endAt: requestedEnd,
-      message: message || "",
-      status: "confirmed",
+      if (existingAppointment) {
+        const error = new Error("This time slot is already booked");
+        error.code = "APPOINTMENT_CONFLICT";
+        throw error;
+      }
+
+      // Create appointment inside the same transaction.
+      const [createdAppointment] = await Appointment.create(
+        [
+          {
+            property: property._id,
+            user: req.user.id,
+            owner: property.owner,
+            startAt: requestedStart,
+            endAt: requestedEnd,
+            message: message || "",
+            status: "confirmed",
+          },
+        ],
+        { session }
+      );
+
+      appointment = createdAppointment;
     });
 
     return res.status(201).json({
       success: true,
-      message: "Appointment confirmed successfully",
+      message: "Appointment booked successfully",
       appointment,
     });
   } catch (error) {
+    if (error.code === "APPOINTMENT_CONFLICT") {
+      return res.status(409).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
     console.error("Create appointment error:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Failed to book appointment",
+      message: "Failed to create appointment",
     });
+  } finally {
+    await session.endSession();
   }
 };
+
 
 
 export const getMyAppointments = async (req, res) => {
@@ -175,6 +199,13 @@ export const cancelAppointment = async (req, res) => {
         message: "Only confirmed appointments can be cancelled",
       });
     }
+
+    if (appointment.startAt <= new Date()) {
+  return res.status(400).json({
+    success: false,
+    message: "You cannot cancel an appointment after it has started",
+  });
+}
 
     appointment.status = "cancelled";
     await appointment.save();

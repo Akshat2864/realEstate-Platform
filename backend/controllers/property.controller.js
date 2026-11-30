@@ -7,6 +7,19 @@ import {
 
 import mongoose from "mongoose";
 
+const parseJsonField = (value, fallback) => {
+  if (value === undefined || value === "") {
+    return fallback;
+  }
+
+  if (typeof value !== "string") {
+    return value;
+  }
+
+  return JSON.parse(value);
+};
+
+
 export const createProperty = async (req, res) => {
   const uploadedImages = [];
 
@@ -24,14 +37,17 @@ export const createProperty = async (req, res) => {
       amenities,
     } = req.body;
 
+    // 1. Required field validation
     if (
-      !title ||
-      !description ||
-      !price ||
+      !title?.trim() ||
+      !description?.trim() ||
       !propertyType ||
       !listingType ||
-      !location ||
-      !area
+      location === undefined ||
+      price === undefined ||
+      price === "" ||
+      area === undefined ||
+      area === ""
     ) {
       return res.status(400).json({
         success: false,
@@ -39,6 +55,67 @@ export const createProperty = async (req, res) => {
       });
     }
 
+    // 2. Numeric validation
+    const numericPrice = Number(price);
+    const numericArea = Number(area);
+
+    const numericBedrooms =
+      bedrooms === undefined || bedrooms === "" ? 0 : Number(bedrooms);
+
+    const numericBathrooms =
+      bathrooms === undefined || bathrooms === "" ? 0 : Number(bathrooms);
+
+    if (
+      !Number.isFinite(numericPrice) ||
+      numericPrice <= 0 ||
+      !Number.isFinite(numericArea) ||
+      numericArea <= 0 ||
+      !Number.isFinite(numericBedrooms) ||
+      numericBedrooms < 0 ||
+      !Number.isFinite(numericBathrooms) ||
+      numericBathrooms < 0
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid property numeric values",
+      });
+    }
+
+    // 3. Parse JSON fields before uploading images
+    let parsedLocation;
+    let parsedAmenities;
+
+    try {
+      parsedLocation =
+        typeof location === "string"
+          ? JSON.parse(location)
+          : location;
+
+      parsedAmenities =
+        typeof amenities === "string"
+          ? JSON.parse(amenities)
+          : amenities || [];
+    } catch {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid location or amenities format",
+      });
+    }
+
+    // 4. Validate parsed fields
+    if (
+      !parsedLocation ||
+      typeof parsedLocation !== "object" ||
+      Array.isArray(parsedLocation) ||
+      !Array.isArray(parsedAmenities)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid location or amenities data",
+      });
+    }
+
+    // 5. Image validation
     if (!req.files || req.files.length === 0) {
       return res.status(400).json({
         success: false,
@@ -46,32 +123,23 @@ export const createProperty = async (req, res) => {
       });
     }
 
-    // Upload images to ImageKit
+    // 6. Upload images to ImageKit
     for (const file of req.files) {
       const image = await uploadImage(file);
       uploadedImages.push(image);
     }
 
-    const parsedLocation =
-      typeof location === "string"
-        ? JSON.parse(location)
-        : location;
-
-    const parsedAmenities =
-      typeof amenities === "string"
-        ? JSON.parse(amenities)
-        : amenities || [];
-
+    // 7. Create property
     const property = await Property.create({
-      title,
-      description,
-      price: Number(price),
+      title: title.trim(),
+      description: description.trim(),
+      price: numericPrice,
       propertyType,
       listingType,
       location: parsedLocation,
-      area: Number(area),
-      bedrooms: Number(bedrooms || 0),
-      bathrooms: Number(bathrooms || 0),
+      area: numericArea,
+      bedrooms: numericBedrooms,
+      bathrooms: numericBathrooms,
       amenities: parsedAmenities,
       images: uploadedImages,
       owner: req.user.id,
@@ -84,7 +152,7 @@ export const createProperty = async (req, res) => {
     });
 
   } catch (error) {
-    // Clean up uploaded images if database creation fails
+    // Clean up uploaded images if property creation fails
     await Promise.allSettled(
       uploadedImages.map((image) => deleteImage(image.fileId))
     );
@@ -97,6 +165,7 @@ export const createProperty = async (req, res) => {
     });
   }
 };
+
 
 
 
@@ -257,6 +326,7 @@ export const getPropertyById = async (req, res) => {
 };
 
 
+
 export const updateProperty = async (req, res) => {
   const uploadedImages = [];
 
@@ -270,7 +340,6 @@ export const updateProperty = async (req, res) => {
       });
     }
 
-    // Find property belonging to logged-in user
     const property = await Property.findOne({
       _id: id,
       owner: req.user.id,
@@ -298,19 +367,37 @@ export const updateProperty = async (req, res) => {
 
     const updates = {};
 
-    // Allow only explicitly supported fields
-    if (title !== undefined) updates.title = title;
-    if (description !== undefined) updates.description = description;
+    if (title !== undefined) {
+      if (!title.trim()) {
+        return res.status(400).json({
+          success: false,
+          message: "Title cannot be empty",
+        });
+      }
+      updates.title = title.trim();
+    }
+
+    if (description !== undefined) {
+      if (!description.trim()) {
+        return res.status(400).json({
+          success: false,
+          message: "Description cannot be empty",
+        });
+      }
+      updates.description = description.trim();
+    }
 
     if (price !== undefined) {
-      if (price === "" || !Number.isFinite(Number(price)) || Number(price) < 0) {
+      const numericPrice = Number(price);
+
+      if (price === "" || !Number.isFinite(numericPrice) || numericPrice <= 0) {
         return res.status(400).json({
           success: false,
           message: "Invalid price",
         });
       }
 
-      updates.price = Number(price);
+      updates.price = numericPrice;
     }
 
     if (propertyType !== undefined) {
@@ -321,70 +408,109 @@ export const updateProperty = async (req, res) => {
       updates.listingType = listingType;
     }
 
-    if (location !== undefined) {
-      updates.location =
-        typeof location === "string"
-          ? JSON.parse(location)
-          : location;
+    try {
+      if (location !== undefined) {
+        const parsedLocation =
+          typeof location === "string"
+            ? JSON.parse(location)
+            : location;
+
+        if (
+          !parsedLocation ||
+          typeof parsedLocation !== "object" ||
+          Array.isArray(parsedLocation)
+        ) {
+          throw new Error("Invalid location");
+        }
+
+        updates.location = parsedLocation;
+      }
+
+      if (amenities !== undefined) {
+        const parsedAmenities =
+          typeof amenities === "string"
+            ? JSON.parse(amenities)
+            : amenities;
+
+        if (!Array.isArray(parsedAmenities)) {
+          throw new Error("Invalid amenities");
+        }
+
+        updates.amenities = parsedAmenities;
+      }
+    } catch {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid location or amenities format",
+      });
     }
 
     if (area !== undefined) {
-      if (area === "" || !Number.isFinite(Number(area)) || Number(area) <= 0) {
+      const numericArea = Number(area);
+
+      if (area === "" || !Number.isFinite(numericArea) || numericArea <= 0) {
         return res.status(400).json({
           success: false,
           message: "Invalid property area",
         });
       }
 
-      updates.area = Number(area);
+      updates.area = numericArea;
     }
 
     if (bedrooms !== undefined) {
-      updates.bedrooms = Number(bedrooms);
+      const numericBedrooms = Number(bedrooms);
+
+      if (
+        bedrooms === "" ||
+        !Number.isInteger(numericBedrooms) ||
+        numericBedrooms < 0
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid bedrooms value",
+        });
+      }
+
+      updates.bedrooms = numericBedrooms;
     }
 
     if (bathrooms !== undefined) {
-      updates.bathrooms = Number(bathrooms);
+      const numericBathrooms = Number(bathrooms);
+
+      if (
+        bathrooms === "" ||
+        !Number.isInteger(numericBathrooms) ||
+        numericBathrooms < 0
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid bathrooms value",
+        });
+      }
+
+      updates.bathrooms = numericBathrooms;
     }
 
-    if (amenities !== undefined) {
-      updates.amenities =
-        typeof amenities === "string"
-          ? JSON.parse(amenities)
-          : amenities;
-    }
-
-    // Upload new images if provided
     if (req.files?.length > 0) {
-      const newImages = [];
-
       for (const file of req.files) {
         const image = await uploadImage(file);
         uploadedImages.push(image);
-        newImages.push(image);
       }
 
-      // Replace the existing gallery
-      updates.images = newImages;
+      updates.images = uploadedImages;
     }
 
     const oldImages = property.images;
 
     Object.assign(property, updates);
-
     await property.save();
 
-    // Delete old images only after DB update succeeds
+    // Delete old images only after successful database update
     if (updates.images) {
-      const deletionResults = await Promise.allSettled(
+      await Promise.allSettled(
         oldImages.map((image) => deleteImage(image.fileId))
       );
-
-      deletionResults.forEach((result) => {
-        if (result.status === "rejected") {
-          console.error("Old ImageKit image cleanup failed:", result.reason);
-        }
-      });
     }
 
     return res.status(200).json({
@@ -394,7 +520,6 @@ export const updateProperty = async (req, res) => {
     });
 
   } catch (error) {
-    // Clean up newly uploaded images if update fails
     await Promise.allSettled(
       uploadedImages.map((image) => deleteImage(image.fileId))
     );
@@ -407,6 +532,8 @@ export const updateProperty = async (req, res) => {
     });
   }
 };
+
+
 
 
 
@@ -434,7 +561,22 @@ export const deleteProperty = async (req, res) => {
       });
     }
 
-    // Delete property from MongoDB first
+    // Check for upcoming confirmed appointments
+    const upcomingAppointment = await Appointment.exists({
+      property: property._id,
+      status: "confirmed",
+      startAt: { $gt: new Date() },
+    });
+
+    if (upcomingAppointment) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "Cannot delete property because upcoming confirmed appointments exist. Cancel or complete them first.",
+      });
+    }
+
+    // Delete property from MongoDB
     await Property.deleteOne({
       _id: property._id,
       owner: req.user.id,
@@ -465,6 +607,7 @@ export const deleteProperty = async (req, res) => {
     });
   }
 };
+
 
 
 export const getMyProperties = async (req, res) => {
